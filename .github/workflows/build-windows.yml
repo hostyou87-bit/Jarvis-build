@@ -31,7 +31,7 @@ jobs:
               echo "Unpacking $z"
               rm -rf _src
               mkdir -p _src
-              unzip -q -o "$z" -d _src
+              python -m zipfile -e "$z" _src
             fi
             spec=$(find _src -name Jarvis.spec 2>/dev/null | head -n 1)
             if [ -n "$spec" ]; then dir=$(dirname "$spec"); fi

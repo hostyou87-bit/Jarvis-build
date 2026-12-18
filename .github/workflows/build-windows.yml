@@ -1,0 +1,112 @@
+name: Build Jarvis for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Find the project folder
+        shell: bash
+        run: |
+          dir=""
+          if [ -f jarvis/__main__.py ] && [ -f Jarvis.spec ]; then
+            dir="."
+          else
+            z=$(ls *.zip 2>/dev/null | head -n 1)
+            if [ -n "$z" ]; then
+              echo "Unpacking $z"
+              rm -rf _src
+              mkdir -p _src
+              unzip -q -o "$z" -d _src
+            fi
+            spec=$(find _src -name Jarvis.spec 2>/dev/null | head -n 1)
+            if [ -n "$spec" ]; then dir=$(dirname "$spec"); fi
+          fi
+          if [ -z "$dir" ]; then
+            echo "Jarvis source not found. Upload jarvis-desktop.zip to the repository root."
+            ls -la
+            exit 1
+          fi
+          echo "Project folder: $dir"
+          ls -la "$dir"
+          echo "PROJECT_DIR=$dir" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6.10,<7"
+
+      - name: Make icon
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import math
+          from pathlib import Path
+          from PIL import Image, ImageDraw, ImageFilter
+
+          def make_icon(size: int = 256) -> Image.Image:
+              s = size * 4
+              img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+              d = ImageDraw.Draw(img)
+              pad = int(s * 0.04)
+              radius = int(s * 0.24)
+              d.rounded_rectangle([pad, pad, s - pad, s - pad], radius=radius, fill=(10, 16, 30, 255), outline=(34, 211, 238, 110), width=max(1, int(s * 0.012)))
+              glow = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+              gd = ImageDraw.Draw(glow)
+              c = s / 2
+              r = s * 0.27
+              gd.ellipse([c - r * 1.15, c - r * 1.15, c + r * 1.15, c + r * 1.15], fill=(34, 211, 238, 150))
+              glow = glow.filter(ImageFilter.GaussianBlur(int(s * 0.06)))
+              img = Image.alpha_composite(img, glow)
+              orb = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+              px = orb.load()
+              r_in = s * 0.23
+              for y in range(int(c - r_in), int(c + r_in)):
+                  for x in range(int(c - r_in), int(c + r_in)):
+                      dx, dy = x - c, y - c
+                      if math.sqrt(dx * dx + dy * dy) <= r_in:
+                          light = max(0.0, 1.0 - math.sqrt((x - c + r_in * 0.32) ** 2 + (y - c + r_in * 0.36) ** 2) / (r_in * 1.9))
+                          px[x, y] = (int(20 + 170 * light), int(120 + 125 * light), int(160 + 95 * light), 255)
+              img = Image.alpha_composite(img, orb)
+              return img.resize((size, size), Image.LANCZOS)
+
+          out = Path("assets")
+          out.mkdir(exist_ok=True)
+          sizes = [16, 24, 32, 48, 64, 128, 256]
+          imgs = [make_icon(s) for s in sizes]
+          imgs[-1].save(out / "jarvis.png")
+          imgs[-1].save(out / "jarvis.ico", format="ICO", sizes=[(s, s) for s in sizes])
+          print("Wrote", out / "jarvis.ico")
+          PY
+
+      - name: Build Jarvis.exe
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: python -m PyInstaller --noconfirm --clean Jarvis.spec
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis-Windows
+          path: ${{ env.PROJECT_DIR }}/dist/Jarvis.exe
+
+      - name: Attach to release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.PROJECT_DIR }}/dist/Jarvis.exe
